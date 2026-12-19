@@ -1,8 +1,14 @@
 # yaphe-engine
 
-A 2D and 3D rigid-body physics engine written in OmogiScript (`.oms`), first customer: cerqts.
-SI units (metres, kilograms, seconds, radians). Everything is returned by value; bodies and wheels
-are referred to by generation-checked `Handle`s, never pointers. **Status: v0.0.1 compiled; v0.0.2 additions (joints, encoders) not yet compiled.**
+**A 2D and 3D rigid-body physics engine written in [Omogiscript](https://github.com/omogiscript/omogiscript), built for robots first.** It is designed around the things a robot simulation needs: wheels with real sideways grip, powered joints with motors and servos, wheel encoders with timestamped pulses, and a raycast range sensor, all in one small, dependency-free package.
+
+- **Robots are first-class.** Differential drive, a top-down tyre model (grip and drive force at the contact point, so cars turn and skid believably), revolute joints with motor and servo control, encoders that report when inside a step each pulse happened, and a distance sensor. `RobotSim2D` wraps a whole robot in one object that a circuit simulator can drive each millisecond.
+- **2D and 3D from one foundation.** Shared handles, math and API shape. The 2D world has box and circle collision with friction; the 3D world has quaternion bodies and a full inertia tensor, with sphere-sphere, sphere-plane and box-plane contacts so far (box-box, joints and wheels are next).
+- **Safe by design.** Bodies, wheels and joints are generation-checked handles, so a stale reference is detected instead of crashing. Values are passed by value, SI units throughout (metres, kilograms, seconds, radians), and the step is a fixed timestep.
+- **One source, native and WebAssembly.** The aim is the same code compiled through LLVM for native targets and for the browser. Precision is chosen in one place (`type Real = f32`).
+- **Built to get fast.** The roadmap is about speed: structure-of-arrays storage, a grid or tree broad phase, islands and sleeping, warm starting, SIMD-friendly loops. Today's code is a clear baseline with fixed capacities and no benchmarks yet, so no speed claims are made.
+- **Status.** v0.0.x: the 2D world, joints, encoders, `RobotSim2D` and the 3D foundation compile and the three examples run. Physics constants are untuned and the wasm build is untested.
+- **Used for real.** It is the physics behind the robot work in [cerqts](https://github.com/omogiscript/cerqts), where an Arduino sketch will drive simulated motors.
 
 ## Layout
 

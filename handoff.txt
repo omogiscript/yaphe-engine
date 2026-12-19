@@ -8,26 +8,33 @@ Where this file, the syntax guide and the plan disagree: the syntax guide wins o
 
 A general-purpose 2D and 3D rigid-body physics engine written in OmogiScript (.oms; the language is OmogiScript, not "OmniScript"). First customer: cerqts
 (github.com/omogiscript/cerqts, local C:\dev\cerqts), which uses it for a simulated robot car driven by the circuit the user builds.
-Package alias used by cerqts: "yaphe" (os pkg add yaphe --path <folder of yaphe-engine>). The engine repo is the user's own, local folder yaphe-engine
-(already `os pkg init`-ed: omogi.json, src/mod.oms, .gitignore, .vscode). Not yet pushed or released as a tarball (see section 6).
+The engine repo is github.com/omogiscript/yaphe-engine (public; local folder yaphe-engine). Do not confuse it with github.com/0m0g1/yaphe-engine, the old
+JavaScript Verlet engine (v1, April 2026), which is untouched and only informed the API feel.
+cerqts's omogi.json depends on it by URL + integrity (tag v0.1.1), and a copy is vendored in cerqts under .omogi/packages/. See section 4 for the mismatches.
 
 
 1. HOW TO WORK WITH THE USER
 
-- Deliver the engine as ONE zip (yaphe-engine.zip: README.md, src/, examples/) that is unzipped over the repo, and cerqts changes as ONE .patch file.
-  Do not hand out several partial zips. Say plainly if a zip would overwrite local fixes.
-- cerqts patches: the user applies them with  git apply --ignore-whitespace "$env:USERPROFILE\Downloads\NAME.patch"  in C:\dev\cerqts. Always clone
-  github.com/omogiscript/cerqts fresh, build on the latest commit, check with  git apply --check --ignore-whitespace  on a second fresh clone, and update
-  CERQUTS_HANDOFF.txt and GAPS.md in every patch. Put each new file in the folder for its job; split files that pass about 500 lines.
+- NO MORE ZIPS. Every change, to the engine and to cerqts alike, is delivered as ONE .patch file per repo. The user applies it from PowerShell:
+    git apply --ignore-whitespace "$env:USERPROFILE\Downloads\NAME.patch"
+  in C:\dev\yaphe-engine (engine patches) or C:\dev\cerqts (cerqts patches).
+- Always clone the repo fresh, build on the latest commit (check it first; if an earlier patch is not pushed yet, say so and apply it in the sandbox before
+  building the next), check with  git apply --check --ignore-whitespace  on a second fresh clone, and name patches so they cannot clash with ones already
+  applied. Update this handoff (and README.md for API changes) in every engine patch, and CERQUTS_HANDOFF.txt and GAPS.md in every cerqts patch.
+  Put each new file in the folder for its job; split files that pass about 500 lines.
 - The user dislikes tests (they waste usage). Write none. Examples that double as smoke runs are fine. The user compiles and pastes errors back.
 - Do enough per turn that things move, but not so much that usage runs out before something is delivered. Do not narrate; present the file and say what to check.
 - I cannot compile OmogiScript in the sandbox. Everything is written from the syntax guide; the user's compile is the only check.
 
 
-2. STATE (everything below COMPILED as of this handoff, engine and cerqts patch)
+2. STATE (everything below COMPILED as of 20 December 2026, engine and cerqts patch)
 
 Compiled: yaphe-engine v0.0.3 (2D, joints, encoders, RobotSim2D, 3D foundation) and cerqts-robot.patch (the Robot car part) on top of cerqts commit 7208b60.
-NOT yet confirmed by running: the two examples' printed output (examples/car2d.oms, servo2d.oms, fall3d.oms), and the Robot car moving correctly in the app.
+Repos on 20 December 2026: yaphe-engine 5888336 "updates", cerqts 4ede690 "simulations".
+Examples: the user ran two of the three (car2d.oms, servo2d.oms, fall3d.oms) and they ran; which two, and whether the printed numbers are sensible, is not
+recorded. Ask, and write the answer here.
+NOT yet confirmed: the Robot car moving correctly in the app. The "Robot car" is a PART in cerqts's palette (tab 0, last button) that you place in a project
+and Run; it is not one of the example projects on the home screen (blink, console, servo_sweep ... none of them uses it yet), so it is easy to miss.
 Physics behaviour (stacking, friction feel, servo settling, wheel grip numbers) is untuned and unverified: expect to adjust constants after the first runs.
 
 Repo layout (yaphe-engine/):
@@ -84,6 +91,22 @@ The arena is fixed: 1.6 x 1.0 m, walls and one 0.2 x 0.2 m box obstacle, robot s
 Robot constants (devices/robot.oms): chassis 0.14 x 0.10 m, track 0.09 m, wheel radius 0.02 m, 1.0 N per wheel, top speed 0.5 m/s, side grip 6 N.
 
 
+DESIGN DECISION (20 December 2026, from the user): THE ROBOT CAR MUST NOT BE A BUILT-IN
+cerqts's rule (CERQUTS_HANDOFF.txt section 0): ready-made things are ordinary projects built from basic parts; the Uno is a composite (chips/uno_board.chip),
+not a built-in. The Robot car part (M.ROBOT = 46, one 10-pin block with a fixed arena inside it) breaks that rule. It stays only as a TEMPORARY stand-in until
+the real thing exists; do not extend it (no range sensor, arena editor or reset button on it).
+Target: a few basic physical parts, wired in a normal project, saved with "Make chip" as chips/robot_car.chip and reusable, openable at any depth:
+  - motor + wheel (electrical pins in, a powered wheel in the physics world)
+  - chassis (a body: shape, mass, where parts attach)
+  - wheel encoder (pulses out)
+  - range sensor (distance out)
+  - motor driver / H-bridge as ordinary circuit (needs the transistor work in the plan's Appendix C, or a driver part)
+Consequence for the engine: one World2D must be built at Run from the physical descriptions of ALL parts in the circuit (plan section 10, "part as physics
+object"), not owned by one part. The engine already has what that needs (createBox, createWheel, createRevolute, encoders, raycast); RobotSim2D is the
+monolith version and can stay as a convenience. Still to design with the user: how a part states its body and attachment point in the project file, how
+parts in one chip share one world, where the arena/obstacles come from (its own part or board), and how a reset works.
+
+
 5. KNOWN LIMITS / GAPS
 
 - Robot car: no range sensor, no arena editing, no reset without changing the wiring, motors draw no current from VM, encoder level changes land on 1 ms slice
@@ -92,12 +115,23 @@ Robot constants (devices/robot.oms): chassis 0.14 x 0.10 m, track 0.09 m, wheel 
   structure-of-arrays (hidden behind handles, a later speed pass); 3D has no box-box, sphere-box, joints, wheels or raycast; no scratch allocator or
   slot-map module yet (handles are index+generation over fixed arrays); fixed capacities (above) fail silently by returning a null handle.
 - Math.oms and Vec.oms are vendored; the standard library copies may drift.
-- Packaging: cerqts currently depends on the engine by local path. omogi.json cannot carry a path dependency for other people's machines.
+- Packaging mismatches found 20 December (not fixed):
+    * cerqts omogi.json depends on the engine by URL (tag v0.1.1, with integrity); this README and this file say v0.0.3, and omogi.json here says 0.1.1.
+      Decide what the version is and make README, omogi.json, the tag and cerqts agree.
+    * cerqts src/devices/robot.oms still imports a LOCAL path ("../../../yaphe-oms/yaphe-engine/src/mod.oms"), not the package, so the URL dependency is
+      unused by the code and the build only works where that folder exists.
+    * cerqts holds a vendored copy at .omogi/packages/2b72b763.../ whose src/mod.oms differs from this repo's by one line: this repo has
+      `include "robotics/RobotSim2D.oms";`, the vendored copy has `import * from "robotics/RobotSim2D.oms";`. Find out which one the compiler wants.
+    * Section 4 below says the alias is "yaphe" via os pkg add --path; the manifest key is yaphe_engine. Treat section 4 as history until reconciled.
+- No tests/ or bench/ folders: deliberate (the user dislikes tests), so the plan's allocation test and benchmarks do not exist. Speed claims are unmeasured.
 
 
 6. WHERE WE ARE GOING (suggested order; the user chooses)
 
- 1. Run the examples and the Robot car in the app and report what is wrong (tuning pass: grip, drive force, damping, joint settling).
+ 1. (car2d, fall3d and servo2d all ran on 20 Dec and look right. BUG FOUND: a range ray that starts inside a shape returns max range (5.0), so the
+    sensor reads "clear" when the car touches the wall. Fix: World2D.raycast returns a hit at distance 0 when the origin is inside a shape.)
+    Run the Robot car in the app and report what is wrong (tuning pass: grip, drive force, damping, joint settling).
+ (Items 2-4 are on hold: see the DESIGN DECISION above; they apply to the composite robot, not to part 46.)
  2. A cerqts test sketch for the Robot car (an Uno driving to the wall, counting encoder pulses) added to examples/ in cerqts, plus an "L298 robot car" example project.
  3. Range sensor on the Robot car: an analog output (voltage proportional to distance, like an IR sensor) is the easy first step; ultrasonic TRIG/ECHO needs
     microsecond pulse timing and is a later step.
@@ -105,13 +139,14 @@ Robot constants (devices/robot.oms): chassis 0.14 x 0.10 m, track 0.09 m, wheel 
     motor current drawn from VM, finer encoder edge timing using RobotSim2D edge timestamps.
  5. Engine: sleeping, warm starting, then the speed pass (grid broad phase, islands, structure-of-arrays) once a scene is big enough to need it.
  6. 3D: box-box and sphere-box manifolds, then joints and wheels (vehicles), then raycast.
- 7. Release: push yaphe-engine to GitHub, tag a version, give cerqts a url + integrity dependency in omogi.json instead of the local path; decide whether the
-    vendored Math.oms and Vec.oms move into the standard library.
+ 7. Release: the repo is pushed and cerqts already has a url + integrity dependency; remaining work is the version/import reconciliation in section 5, then
+    decide whether the vendored Math.oms and Vec.oms move into the standard library.
  8. Later customers: servo joints and motors for arms, other robot shapes (more wheels, steering), 2D games.
 
 
 7. OPEN QUESTIONS FOR THE USER
 
-- Package name when published (alias "yaphe" is used locally).
+- Which two examples ran, and what they printed (see section 2).
+- Package name and version (alias "yaphe" vs manifest key yaphe_engine; v0.0.3 vs v0.1.1).
 - Whether the robot arena should stay a part detail or become its own editable project/board.
 - Whether sound and motor current draw matter before the range sensor.
