@@ -1,0 +1,16 @@
+# --- Omogiscript build output and caches (os pkg gitignore) ---
+bin/
+bin-int/
+build/
+esp/
+.oscache/
+.omogiscript/
+.omogi/
+omogi.json.bak
+*.log
+*.o
+*.obj
+*.pdb
+*.ilk
+*.apk
+*.idsig
