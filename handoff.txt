@@ -1,0 +1,117 @@
+YAPHE ENGINE - HANDOFF (20 December 2026)
+
+Paste or attach this at the start of the next chat, together with OMOGISCRIPT_SYNTAX_GUIDE.md (and yaphe-engine-plan.md if the plan is needed).
+Where this file, the syntax guide and the plan disagree: the syntax guide wins on language facts, this file wins on project state, the plan only on design intent.
+
+
+0. WHAT YAPHE IS
+
+A general-purpose 2D and 3D rigid-body physics engine written in OmogiScript (.oms; the language is OmogiScript, not "OmniScript"). First customer: cerqts
+(github.com/omogiscript/cerqts, local C:\dev\cerqts), which uses it for a simulated robot car driven by the circuit the user builds.
+Package alias used by cerqts: "yaphe" (os pkg add yaphe --path <folder of yaphe-engine>). The engine repo is the user's own, local folder yaphe-engine
+(already `os pkg init`-ed: omogi.json, src/mod.oms, .gitignore, .vscode). Not yet pushed or released as a tarball (see section 6).
+
+
+1. HOW TO WORK WITH THE USER
+
+- Deliver the engine as ONE zip (yaphe-engine.zip: README.md, src/, examples/) that is unzipped over the repo, and cerqts changes as ONE .patch file.
+  Do not hand out several partial zips. Say plainly if a zip would overwrite local fixes.
+- cerqts patches: the user applies them with  git apply --ignore-whitespace "$env:USERPROFILE\Downloads\NAME.patch"  in C:\dev\cerqts. Always clone
+  github.com/omogiscript/cerqts fresh, build on the latest commit, check with  git apply --check --ignore-whitespace  on a second fresh clone, and update
+  CERQUTS_HANDOFF.txt and GAPS.md in every patch. Put each new file in the folder for its job; split files that pass about 500 lines.
+- The user dislikes tests (they waste usage). Write none. Examples that double as smoke runs are fine. The user compiles and pastes errors back.
+- Do enough per turn that things move, but not so much that usage runs out before something is delivered. Do not narrate; present the file and say what to check.
+- I cannot compile OmogiScript in the sandbox. Everything is written from the syntax guide; the user's compile is the only check.
+
+
+2. STATE (everything below COMPILED as of this handoff, engine and cerqts patch)
+
+Compiled: yaphe-engine v0.0.3 (2D, joints, encoders, RobotSim2D, 3D foundation) and cerqts-robot.patch (the Robot car part) on top of cerqts commit 7208b60.
+NOT yet confirmed by running: the two examples' printed output (examples/car2d.oms, servo2d.oms, fall3d.oms), and the Robot car moving correctly in the app.
+Physics behaviour (stacking, friction feel, servo settling, wheel grip numbers) is untuned and unverified: expect to adjust constants after the first runs.
+
+Repo layout (yaphe-engine/):
+  README.md
+  src/mod.oms              facade: module aliases for each area; robotics/RobotSim2D.oms is FLATTENED in (import * from) so cerqts can name Y.RobotSim2D
+  src/core/Handle.oms      Handle { index, gen }; makeHandle, handleNull, handleIsNull. Live slots have gen >= 1
+  src/math/                Math.oms and Vec.oms are VENDORED copies of the standard-library drafts (Vec imports the local Math.oms); delete them when
+                           the standard library has the same functions. Also Rot2, Transform2D, Mat2, Quat, Mat3. Real is `type Real = f32` in Math.oms
+                           (the one place precision is chosen). Vec3 is on Math.Real with + - * operators and unary minus.
+  src/world2d/World2D.oms  bodies, circle/box collision, solver, wheels, revolute joints, raycast
+  src/world3d/World3D.oms  bodies, sphere/box vs plane, sphere-sphere, solver
+  src/robotics/Robot2D.oms DiffDrive2D, senseDistance2D, Encoder2D (create/poll)
+  src/robotics/RobotSim2D.oms  everything for a robot in one object (the thing cerqts uses)
+  examples/                car2d.oms, fall3d.oms, servo2d.oms (import with ../src/..., run from the repo root: os examples/car2d.oms)
+
+Conventions: SI units (m, kg, s, rad), counter-clockwise positive, Y up. Everything is by value; bodies, wheels and joints are generation-checked Handles.
+Capacities are fixed arrays (World2D: 256 bodies, 1024 contacts, 64 wheels, 64 joints; World3D: 256 bodies, 16 planes, 1024 contacts; RobotSim2D: 64
+encoder edges). The array sizes in the struct are literals and must equal the MAX_* consts at the top of each file.
+
+2D engine (World2D): createWorld2D() (gravity -9.81) / createTopDownWorld2D() (none); createBox / createStaticBox / createCircle / createBody(BodyDef2D);
+step(dt) with a fixed dt (0.004); getPosition/Angle/Velocity/Transform, setPose/setVelocity, applyForce/Impulse/Torque; destroyBody;
+createWheel + setWheelDrive/Steer (top-down tyre model: sideways grip impulse + drive force at the contact point); wheelAngle/wheelSpeed;
+createRevolute(a, b, wx, wy) + setJointMotor / setJointServo / setJointFree / jointAngle (joined bodies do not collide);
+raycast(ox, oy, dx, dy, maxDist, ignoreHandle). Step order: wheels, collide, integrate velocities, prepare contacts and joints, solve (joints then
+contacts inside each of 8 iterations), integrate positions. Contacts are rebuilt every step (no warm starting, no sleeping). Broad phase is bounding-circle
+over all pairs, O(n^2). Box-box uses SAT plus incident-edge clipping (up to 2 points).
+
+3D engine (World3D): slot 0 is a reserved static ground body; createWorld3D(); createSphere / createBox / createBody(BodyDef3D) / createPlane;
+Quat orientation, Mat3 world inverse inertia (R * diag * R^T) refreshed every step; same solver family as 2D (friction pyramid, soft penetration bias).
+Collisions: sphere-sphere, sphere-plane, box-plane only.
+
+RobotSim2D (robotics/RobotSim2D.oms): createRobotSim2D(hx, hy, track, wheelRadius, maxDriveForce, maxSpeed, maxLateralForce, pulsesPerRev, stepSize);
+setDrive(left, right) in -1..1; advance(elapsedSeconds) runs whole fixed steps and keeps the remainder; encoder pulses are counted (encL.count / encR.count)
+and also logged as timestamped edges (edges[], edgeCount, clearEdges()); range(...); pose(); addWall(...).
+
+Language lessons learned (all confirmed by the compiler):
+- A bare float literal inside arithmetic is f64; use typed constants (const Z: Math.Real = 0.0). In struct-literal fields, `Vec.vec2(0.0, 0.0)` failed:
+  write Vec.vec2(Vec.RZERO, Vec.RZERO).
+- Module alias names must not collide with names you use (Transform2D uses `module Rot2 = import "Rot2.oms"`, so types are Rot2.Rot2, functions Rot2.rot2).
+- Imports inside the package walk up the folders to the package root (so "math/Math.oms" works from src/world2d/). Examples sit beside src/, hence "../src/...".
+- No hoisting: define callees before callers (also inside a struct body).
+
+
+4. cerqts INTEGRATION (cerqts-robot.patch, applied and compiled)
+
+New part "Robot car" (M.ROBOT = 46, last button of palette tab 0). Files touched: design/model.oms, design/help.oms, board/widgets.oms, board/panels.oms,
+board/frame.oms (top-down arena drawn inside the part while Run is on), sim/rig.oms, sim/rig/{access,wiring,step}.oms, new devices/robot.oms,
+CERQUTS_HANDOFF.txt section 8, GAPS.md.
+Pins: 0 IN1, 1 IN2, 2 ENA, 3 IN3, 4 IN4, 5 ENB, 6 VM, 7 GND (inputs, left), 8 ENCA, 9 ENCB (outputs, right).
+Motor channel = (IN_a - IN_b) / 5 V, times EN / 5 V when EN is wired (unwired EN = full). A PWM pin is its duty over the 1 ms slice = its average voltage in
+the solver, so PWM on an IN or on EN both work. Motors run only with VM above 4 V and GND on ground. ENCA/ENCB are Norton drivers like the 74HC595 outputs;
+the level flips on every wheel pulse (20 per turn). Rig.driveRobots (after driveShifts in slice()) calls Robot.update once per 1 ms slice.
+The arena is fixed: 1.6 x 1.0 m, walls and one 0.2 x 0.2 m box obstacle, robot starts at (-0.5, 0) facing +x. Any wiring change rebuilds and restarts the robot.
+Robot constants (devices/robot.oms): chassis 0.14 x 0.10 m, track 0.09 m, wheel radius 0.02 m, 1.0 N per wheel, top speed 0.5 m/s, side grip 6 N.
+
+
+5. KNOWN LIMITS / GAPS
+
+- Robot car: no range sensor, no arena editing, no reset without changing the wiring, motors draw no current from VM, encoder level changes land on 1 ms slice
+  ends (fine below about 400 pulses/s), VM only has to be above 4 V.
+- Engine: one shape per body; no sleeping; no warm starting; no continuous collision; O(n^2) broad phase; array-of-structs body records instead of the plan's
+  structure-of-arrays (hidden behind handles, a later speed pass); 3D has no box-box, sphere-box, joints, wheels or raycast; no scratch allocator or
+  slot-map module yet (handles are index+generation over fixed arrays); fixed capacities (above) fail silently by returning a null handle.
+- Math.oms and Vec.oms are vendored; the standard library copies may drift.
+- Packaging: cerqts currently depends on the engine by local path. omogi.json cannot carry a path dependency for other people's machines.
+
+
+6. WHERE WE ARE GOING (suggested order; the user chooses)
+
+ 1. Run the examples and the Robot car in the app and report what is wrong (tuning pass: grip, drive force, damping, joint settling).
+ 2. A cerqts test sketch for the Robot car (an Uno driving to the wall, counting encoder pulses) added to examples/ in cerqts, plus an "L298 robot car" example project.
+ 3. Range sensor on the Robot car: an analog output (voltage proportional to distance, like an IR sensor) is the easy first step; ultrasonic TRIG/ECHO needs
+    microsecond pulse timing and is a later step.
+ 4. Robot car polish: a way to reset the robot (Run/Stop or a button), a movable obstacle or a choice of arena, wheel and motor numbers editable in the part,
+    motor current drawn from VM, finer encoder edge timing using RobotSim2D edge timestamps.
+ 5. Engine: sleeping, warm starting, then the speed pass (grid broad phase, islands, structure-of-arrays) once a scene is big enough to need it.
+ 6. 3D: box-box and sphere-box manifolds, then joints and wheels (vehicles), then raycast.
+ 7. Release: push yaphe-engine to GitHub, tag a version, give cerqts a url + integrity dependency in omogi.json instead of the local path; decide whether the
+    vendored Math.oms and Vec.oms move into the standard library.
+ 8. Later customers: servo joints and motors for arms, other robot shapes (more wheels, steering), 2D games.
+
+
+7. OPEN QUESTIONS FOR THE USER
+
+- Package name when published (alias "yaphe" is used locally).
+- Whether the robot arena should stay a part detail or become its own editable project/board.
+- Whether sound and motor current draw matter before the range sensor.

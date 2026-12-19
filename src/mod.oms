@@ -12,4 +12,4 @@ module World2D = import "world2d/World2D.oms";
 module World3D = import "world3d/World3D.oms";
 module Robot2D = import "robotics/Robot2D.oms";
 // flattened (not aliased) so a program can call Y.createRobotSim2D(...) and name the type Y.RobotSim2D directly
-import * from "robotics/RobotSim2D.oms";
+include "robotics/RobotSim2D.oms";
