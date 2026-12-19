@@ -1,7 +1,7 @@
 // examples/fall3d.oms: a ball and a box drop onto a plane. Run:  os examples/fall3d.oms
 
 module Console = import "standard/1/Console.oms";
-module W = import "src/world3d/World3D.oms";
+module W = import "../src/world3d/World3D.oms";
 
 function main() => int {
     let world: W.World3D* = W.createWorld3D();

@@ -6,11 +6,11 @@
 
 module Math = import "Math.oms";
 module Vec = import "Vec.oms";
-module Rot = import "Rot2.oms";
+module Rot2 = import "Rot2.oms";
 
 struct Transform2D {
     p: Vec.Vec2;
-    q: Rot.Rot2;
+    q: Rot2.Rot2;
 
     // Local point to world point.
     apply(v: Vec.Vec2) => Vec.Vec2 { return this.q.rotate(v).add(this.p); }
@@ -35,8 +35,8 @@ struct Transform2D {
 }
 
 function transform2D(p: Vec.Vec2, angle: Math.Real) => Transform2D {
-    return Transform2D{ p: p, q: Rot.rot2(angle) };
+    return Transform2D{ p: p, q: Rot2.rot2(angle) };
 }
 function transform2DIdentity() => Transform2D {
-    return Transform2D{ p: Vec.vec2(0.0, 0.0), q: Rot.rot2Identity() };
+    return Transform2D{ p: Vec.vec2(Vec.RZERO, Vec.RZERO), q: Rot2.rot2Identity() };
 }

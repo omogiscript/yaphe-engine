@@ -2,8 +2,8 @@
 // Run from the repository root:  os examples/car2d.oms
 
 module Console = import "standard/1/Console.oms";
-module W = import "src/world2d/World2D.oms";
-module R = import "src/robotics/Robot2D.oms";
+module W = import "../src/world2d/World2D.oms";
+module R = import "../src/robotics/Robot2D.oms";
 
 function main() => int {
     let world: W.World2D* = W.createTopDownWorld2D();

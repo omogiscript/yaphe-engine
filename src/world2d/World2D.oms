@@ -26,6 +26,7 @@ const SHAPE_BOX: i32 = 1;
 const MAX_BODIES: i32 = 256;
 const MAX_CONTACTS: i32 = 1024;
 const MAX_WHEELS: i32 = 64;
+const MAX_JOINTS: i32 = 64;
 
 const Z: Math.Real = 0.0;
 const ONE: Math.Real = 1.0;
@@ -146,6 +147,43 @@ struct RayHit2D {
     body: H.Handle;
 }
 
+// Revolute joint: pins a point of body a to a point of body b, optionally driving the relative angle.
+// mode 0 = free hinge, 1 = motor (constant relative angular speed), 2 = servo (hold a target angle).
+// Bodies joined together do not collide with each other.
+struct Joint2D {
+    alive: bool = false;
+    gen: i32 = 0;
+    a: i32 = 0;
+    b: i32 = 0;
+    aGen: i32 = 0;
+    bGen: i32 = 0;
+    lax: Math.Real = 0.0;                   // anchor in each body's local frame
+    lay: Math.Real = 0.0;
+    lbx: Math.Real = 0.0;
+    lby: Math.Real = 0.0;
+    refAngle: Math.Real = 0.0;              // angleB - angleA when created: joint angle 0
+    mode: i32 = 0;
+    speed: Math.Real = 0.0;
+    target: Math.Real = 0.0;
+    kp: Math.Real = 0.0;
+    maxSpeed: Math.Real = 0.0;
+    maxTorque: Math.Real = 0.0;
+    rax: Math.Real = 0.0;
+    ray: Math.Real = 0.0;
+    rbx: Math.Real = 0.0;
+    rby: Math.Real = 0.0;
+    k11: Math.Real = 0.0;
+    k12: Math.Real = 0.0;
+    k22: Math.Real = 0.0;
+    invDet: Math.Real = 0.0;
+    biasX: Math.Real = 0.0;
+    biasY: Math.Real = 0.0;
+    massM: Math.Real = 0.0;
+    motorTarget: Math.Real = 0.0;
+    maxImp: Math.Real = 0.0;
+    jm: Math.Real = 0.0;
+}
+
 // World-space corners (counter-clockwise from (-hx,-hy)) and outward edge normals of a box.
 // Edge i runs from corner i to corner i+1.
 struct Poly4 {
@@ -220,9 +258,11 @@ struct World2D {
     bodies: [256]Body2D;
     contacts: [1024]Contact2D;
     wheels: [64]Wheel2D;
+    joints: [64]Joint2D;
     bodyCount: i32 = 0;
     contactCount: i32 = 0;
     wheelCount: i32 = 0;
+    jointCount: i32 = 0;
     gx: Math.Real = 0.0;
     gy: Math.Real = 0.0;
     iterations: i32 = 8;
@@ -305,6 +345,9 @@ struct World2D {
             this.bodies[i].alive = false;
             for (let k: i32 = 0; k < this.wheelCount; k++) {
                 if (this.wheels[k].alive && this.wheels[k].body == i) { this.wheels[k].alive = false; }
+            }
+            for (let k: i32 = 0; k < this.jointCount; k++) {
+                if (this.joints[k].alive && (this.joints[k].a == i || this.joints[k].b == i)) { this.joints[k].alive = false; }
             }
         }
     }
@@ -448,6 +491,146 @@ struct World2D {
             this.impulseAt(bi, f * dt * fx, f * dt * fy, rx, ry);
             wh.spin = wh.spin + vf / wh.radius * dt;
             wh.speed = vf;
+        }
+    }
+
+    // ------------------------------------------------------------ joints
+    jointSlot(h: H.Handle) => i32 {
+        if (h.index < 0 || h.index >= this.jointCount) return -1;
+        if (!this.joints[h.index].alive || this.joints[h.index].gen != h.gen) return -1;
+        return h.index;
+    }
+
+    // Hinge between bodies a and b at world point (wx, wy). Use a static body as a to mount something.
+    createRevolute(a: H.Handle, b: H.Handle, wx: Math.Real, wy: Math.Real) => H.Handle {
+        let ia = this.slot(a);
+        let ib = this.slot(b);
+        if (ia < 0 || ib < 0) return H.handleNull();
+        let idx: i32 = -1;
+        for (let i: i32 = 0; i < this.jointCount; i++) {
+            if (!this.joints[i].alive) { idx = i; break; }
+        }
+        if (idx < 0) {
+            if (this.jointCount >= MAX_JOINTS) return H.handleNull();
+            idx = this.jointCount;
+            this.jointCount = this.jointCount + 1;
+        }
+        let g = this.joints[idx].gen + 1;
+        let ba: Body2D* = &this.bodies[ia];
+        let bb: Body2D* = &this.bodies[ib];
+        let dax = wx - ba.px;
+        let day = wy - ba.py;
+        let dbx = wx - bb.px;
+        let dby = wy - bb.py;
+        this.joints[idx] = Joint2D{
+            alive: true, gen: g, a: ia, b: ib, aGen: ba.gen, bGen: bb.gen,
+            lax: ba.c * dax + ba.s * day, lay: -ba.s * dax + ba.c * day,
+            lbx: bb.c * dbx + bb.s * dby, lby: -bb.s * dbx + bb.c * dby,
+            refAngle: bb.angle - ba.angle
+        };
+        return H.makeHandle(idx, g);
+    }
+    setJointFree(h: H.Handle) => void {
+        let i = this.jointSlot(h);
+        if (i >= 0) { this.joints[i].mode = 0; }
+    }
+    // Spin b relative to a at `speed` rad/s, using at most maxTorque N*m.
+    setJointMotor(h: H.Handle, speed: Math.Real, maxTorque: Math.Real) => void {
+        let i = this.jointSlot(h);
+        if (i >= 0) {
+            this.joints[i].mode = 1;
+            this.joints[i].speed = speed;
+            this.joints[i].maxTorque = maxTorque;
+        }
+    }
+    // Hold the relative angle at `target` radians: speed = kp * error, capped at maxSpeed rad/s.
+    setJointServo(h: H.Handle, target: Math.Real, kp: Math.Real, maxSpeed: Math.Real, maxTorque: Math.Real) => void {
+        let i = this.jointSlot(h);
+        if (i >= 0) {
+            this.joints[i].mode = 2;
+            this.joints[i].target = target;
+            this.joints[i].kp = kp;
+            this.joints[i].maxSpeed = maxSpeed;
+            this.joints[i].maxTorque = maxTorque;
+        }
+    }
+    // Current relative angle (b relative to a), radians.
+    jointAngle(h: H.Handle) => Math.Real {
+        let i = this.jointSlot(h);
+        if (i < 0) return Z;
+        let j: Joint2D* = &this.joints[i];
+        return Math.wrapAngleR(this.bodies[j.b].angle - this.bodies[j.a].angle - j.refAngle);
+    }
+    jointConnects(x: i32, y: i32) => bool {
+        for (let k: i32 = 0; k < this.jointCount; k++) {
+            let j: Joint2D* = &this.joints[k];
+            if (j.alive && ((j.a == x && j.b == y) || (j.a == y && j.b == x))) return true;
+        }
+        return false;
+    }
+
+    prepareJoints(dt: Math.Real) => void {
+        let invDt = ONE / dt;
+        for (let i: i32 = 0; i < this.jointCount; i++) {
+            let j: Joint2D* = &this.joints[i];
+            if (!j.alive) continue;
+            let a: Body2D* = &this.bodies[j.a];
+            let b: Body2D* = &this.bodies[j.b];
+            if (!a.alive || !b.alive || a.gen != j.aGen || b.gen != j.bGen) { j.alive = false; continue; }
+            j.rax = a.c * j.lax - a.s * j.lay;
+            j.ray = a.s * j.lax + a.c * j.lay;
+            j.rbx = b.c * j.lbx - b.s * j.lby;
+            j.rby = b.s * j.lbx + b.c * j.lby;
+            let mm = a.invMass + b.invMass;
+            j.k11 = mm + a.invInertia * j.ray * j.ray + b.invInertia * j.rby * j.rby;
+            j.k12 = -a.invInertia * j.rax * j.ray - b.invInertia * j.rbx * j.rby;
+            j.k22 = mm + a.invInertia * j.rax * j.rax + b.invInertia * j.rbx * j.rbx;
+            let det = j.k11 * j.k22 - j.k12 * j.k12;
+            j.invDet = Z;
+            if (det > Z) { j.invDet = ONE / det; }
+            j.biasX = this.beta * invDt * ((b.px + j.rbx) - (a.px + j.rax));
+            j.biasY = this.beta * invDt * ((b.py + j.rby) - (a.py + j.ray));
+            let km = a.invInertia + b.invInertia;
+            j.massM = Z;
+            if (km > Z) { j.massM = ONE / km; }
+            j.motorTarget = Z;
+            if (j.mode == 1) { j.motorTarget = j.speed; }
+            if (j.mode == 2) {
+                let err = Math.wrapAngleR(j.target - Math.wrapAngleR(b.angle - a.angle - j.refAngle));
+                j.motorTarget = Math.clampR(j.kp * err, -j.maxSpeed, j.maxSpeed);
+            }
+            j.maxImp = j.maxTorque * dt;
+            j.jm = Z;
+        }
+    }
+
+    solveJointsOnce() => void {
+        for (let i: i32 = 0; i < this.jointCount; i++) {
+            let j: Joint2D* = &this.joints[i];
+            if (!j.alive) continue;
+            let a: Body2D* = &this.bodies[j.a];
+            let b: Body2D* = &this.bodies[j.b];
+            if (j.mode != 0) {
+                let cd = (b.w - a.w) - j.motorTarget;
+                let imp = -j.massM * cd;
+                let newJm = Math.clampR(j.jm + imp, -j.maxImp, j.maxImp);
+                imp = newJm - j.jm;
+                j.jm = newJm;
+                a.w = a.w - a.invInertia * imp;
+                b.w = b.w + b.invInertia * imp;
+            }
+            let cdx = (b.vx - b.w * j.rby) - (a.vx - a.w * j.ray);
+            let cdy = (b.vy + b.w * j.rbx) - (a.vy + a.w * j.rax);
+            let rx = -(cdx + j.biasX);
+            let ry = -(cdy + j.biasY);
+            let px = j.invDet * (j.k22 * rx - j.k12 * ry);
+            let py = j.invDet * (j.k11 * ry - j.k12 * rx);
+            a.vx = a.vx - a.invMass * px;
+            a.vy = a.vy - a.invMass * py;
+            a.w = a.w - a.invInertia * (j.rax * py - j.ray * px);
+            b.vx = b.vx + b.invMass * px;
+            b.vy = b.vy + b.invMass * py;
+            b.w = b.w + b.invInertia * (j.rbx * py - j.rby * px);
         }
     }
 
@@ -612,6 +795,7 @@ struct World2D {
                 let dy = b.py - a.py;
                 let rr = a.bound + b.bound;
                 if (dx * dx + dy * dy > rr * rr) continue;
+                if (this.jointConnects(i, j)) continue;
                 if (a.shape == SHAPE_CIRCLE && b.shape == SHAPE_CIRCLE) {
                     this.collideCircles(i, j);
                 } else if (a.shape == SHAPE_BOX && b.shape == SHAPE_BOX) {
@@ -680,6 +864,7 @@ struct World2D {
 
     solveContacts() => void {
         for (let it: i32 = 0; it < this.iterations; it++) {
+            this.solveJointsOnce();
             for (let i: i32 = 0; i < this.contactCount; i++) {
                 let k: Contact2D* = &this.contacts[i];
                 let a: Body2D* = &this.bodies[k.a];
@@ -725,6 +910,7 @@ struct World2D {
         this.collide();
         this.integrateVelocities(dt);
         this.prepareContacts(dt);
+        this.prepareJoints(dt);
         this.solveContacts();
         this.integratePositions(dt);
     }
