@@ -148,7 +148,8 @@ struct RayHit2D {
 }
 
 // Revolute joint: pins a point of body a to a point of body b, optionally driving the relative angle.
-// mode 0 = free hinge, 1 = motor (constant relative angular speed), 2 = servo (hold a target angle).
+// mode 0 = free hinge, 1 = motor (constant relative angular speed), 2 = servo (hold a target angle), 3 = weld (angle locked).
+// slide = true makes it a slider: b keeps its angle and moves only along an axis fixed in a; speed is then m/s and maxTorque N.
 // Bodies joined together do not collide with each other.
 struct Joint2D {
     alive: bool = false;
@@ -182,6 +183,26 @@ struct Joint2D {
     motorTarget: Math.Real = 0.0;
     maxImp: Math.Real = 0.0;
     jm: Math.Real = 0.0;
+    // slider only
+    slide: bool = false;
+    ux: Math.Real = 1.0;                    // axis in a's local frame
+    uy: Math.Real = 0.0;
+    wux: Math.Real = 1.0;                   // axis in the world, set each step
+    wuy: Math.Real = 0.0;
+    lower: Math.Real = -1000000.0;          // travel limits, metres
+    upper: Math.Real = 1000000.0;
+    pos: Math.Real = 0.0;                   // travel from where it was made
+    sa1: Math.Real = 0.0;                   // lever arms: across the axis (1) and along it (2)
+    sb1: Math.Real = 0.0;
+    sa2: Math.Real = 0.0;
+    sb2: Math.Real = 0.0;
+    mass1: Math.Real = 0.0;
+    mass2: Math.Real = 0.0;
+    bias1: Math.Real = 0.0;
+    jlo: Math.Real = 0.0;
+    jhi: Math.Real = 0.0;
+    loTarget: Math.Real = 0.0;
+    hiTarget: Math.Real = 0.0;
 }
 
 // World-space corners (counter-clockwise from (-hx,-hy)) and outward edge normals of a box.
@@ -255,6 +276,7 @@ function applyContactImpulse(a: Body2D*, b: Body2D*, k: Contact2D*, ix: Math.Rea
 }
 
 struct World2D {
+    lastDt: Math.Real = 0.004;
     bodies: [256]Body2D;
     contacts: [1024]Contact2D;
     wheels: [64]Wheel2D;
@@ -530,6 +552,37 @@ struct World2D {
         };
         return H.makeHandle(idx, g);
     }
+    // Fix b to a as they are now. (wx, wy) is the point where they are held.
+    createWeld(a: H.Handle, b: H.Handle, wx: Math.Real, wy: Math.Real) => H.Handle {
+        let h = this.createRevolute(a, b, wx, wy);
+        let i = this.jointSlot(h);
+        if (i >= 0) { this.joints[i].mode = 3; }
+        return h;
+    }
+    // Slider: b moves relative to a along the world direction (ax, ay), between lower and upper metres from here.
+    createPrismatic(a: H.Handle, b: H.Handle, wx: Math.Real, wy: Math.Real, ax: Math.Real, ay: Math.Real,
+                    lower: Math.Real, upper: Math.Real) => H.Handle {
+        let len = Math.sqrtR(ax * ax + ay * ay);
+        if (len == Z) return H.handleNull();
+        let h = this.createRevolute(a, b, wx, wy);
+        let i = this.jointSlot(h);
+        if (i >= 0) {
+            let j: Joint2D* = &this.joints[i];
+            let ba: Body2D* = &this.bodies[j.a];
+            j.slide = true;
+            j.ux = (ba.c * ax + ba.s * ay) / len;
+            j.uy = (-ba.s * ax + ba.c * ay) / len;
+            j.lower = lower;
+            j.upper = upper;
+        }
+        return h;
+    }
+    // Travel of a slider from where it was made, metres (as of the last step).
+    jointTravel(h: H.Handle) => Math.Real {
+        let i = this.jointSlot(h);
+        if (i < 0) return Z;
+        return this.joints[i].pos;
+    }
     setJointFree(h: H.Handle) => void {
         let i = this.jointSlot(h);
         if (i >= 0) { this.joints[i].mode = 0; }
@@ -570,6 +623,7 @@ struct World2D {
     }
 
     prepareJoints(dt: Math.Real) => void {
+        this.lastDt = dt;
         let invDt = ONE / dt;
         for (let i: i32 = 0; i < this.jointCount; i++) {
             let j: Joint2D* = &this.joints[i];
@@ -601,7 +655,48 @@ struct World2D {
             }
             j.maxImp = j.maxTorque * dt;
             j.jm = Z;
+            // a weld: the motor row with no limit on its impulse
+            if (j.mode == 3) {
+                j.motorTarget = -this.beta * invDt * Math.wrapAngleR(b.angle - a.angle - j.refAngle);
+                j.maxImp = BIG;
+            }
+            if (j.slide) {
+                j.wux = a.c * j.ux - a.s * j.uy;
+                j.wuy = a.s * j.ux + a.c * j.uy;
+                let dx = (b.px + j.rbx) - (a.px + j.rax);
+                let dy = (b.py + j.rby) - (a.py + j.ray);
+                let nx = -j.wuy;
+                let ny = j.wux;
+                j.pos = dx * j.wux + dy * j.wuy;
+                j.sa1 = (j.rax + dx) * ny - (j.ray + dy) * nx;
+                j.sb1 = j.rbx * ny - j.rby * nx;
+                j.sa2 = (j.rax + dx) * j.wuy - (j.ray + dy) * j.wux;
+                j.sb2 = j.rbx * j.wuy - j.rby * j.wux;
+                let m1 = a.invMass + b.invMass + a.invInertia * j.sa1 * j.sa1 + b.invInertia * j.sb1 * j.sb1;
+                let m2 = a.invMass + b.invMass + a.invInertia * j.sa2 * j.sa2 + b.invInertia * j.sb2 * j.sb2;
+                j.mass1 = Z;
+                if (m1 > Z) { j.mass1 = ONE / m1; }
+                j.mass2 = Z;
+                if (m2 > Z) { j.mass2 = ONE / m2; }
+                j.bias1 = this.beta * invDt * (dx * nx + dy * ny);
+                j.loTarget = this.beta * invDt * (j.lower - j.pos);
+                j.hiTarget = this.beta * invDt * (j.upper - j.pos);
+                j.jlo = Z;
+                j.jhi = Z;
+            }
         }
+    }
+
+    // impulse l along (ux, uy): +l on b, -l on a
+    slidePush(j: Joint2D*, ux: Math.Real, uy: Math.Real, sa: Math.Real, sb: Math.Real, l: Math.Real) => void {
+        let a: Body2D* = &this.bodies[j.a];
+        let b: Body2D* = &this.bodies[j.b];
+        a.vx = a.vx - a.invMass * ux * l;
+        a.vy = a.vy - a.invMass * uy * l;
+        a.w = a.w - a.invInertia * sa * l;
+        b.vx = b.vx + b.invMass * ux * l;
+        b.vy = b.vy + b.invMass * uy * l;
+        b.w = b.w + b.invInertia * sb * l;
     }
 
     solveJointsOnce() => void {
@@ -610,6 +705,39 @@ struct World2D {
             if (!j.alive) continue;
             let a: Body2D* = &this.bodies[j.a];
             let b: Body2D* = &this.bodies[j.b];
+            if (j.slide) {
+                // hold the angle
+                let turn = -j.massM * ((b.w - a.w) + this.beta / this.lastDt * Math.wrapAngleR(b.angle - a.angle - j.refAngle));
+                a.w = a.w - a.invInertia * turn;
+                b.w = b.w + b.invInertia * turn;
+                // no movement across the axis
+                let nx = -j.wuy;
+                let ny = j.wux;
+                let c1 = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + j.sb1 * b.w - j.sa1 * a.w;
+                let l1 = -j.mass1 * (c1 + j.bias1);
+                this.slidePush(j, nx, ny, j.sa1, j.sb1, l1);
+                // motor along the axis
+                if (j.mode == 1) {
+                    let c2 = (b.vx - a.vx) * j.wux + (b.vy - a.vy) * j.wuy + j.sb2 * b.w - j.sa2 * a.w;
+                    let want = -j.mass2 * (c2 - j.speed);
+                    let total = Math.clampR(j.jm + want, -j.maxImp, j.maxImp);
+                    this.slidePush(j, j.wux, j.wuy, j.sa2, j.sb2, total - j.jm);
+                    j.jm = total;
+                }
+                // end stops: each can only push inward
+                let cl = (b.vx - a.vx) * j.wux + (b.vy - a.vy) * j.wuy + j.sb2 * b.w - j.sa2 * a.w;
+                if (j.pos <= j.lower) {
+                    let total = Math.maxR(j.jlo - j.mass2 * (cl - j.loTarget), Z);
+                    this.slidePush(j, j.wux, j.wuy, j.sa2, j.sb2, total - j.jlo);
+                    j.jlo = total;
+                }
+                if (j.pos >= j.upper) {
+                    let total = Math.minR(j.jhi - j.mass2 * (cl - j.hiTarget), Z);
+                    this.slidePush(j, j.wux, j.wuy, j.sa2, j.sb2, total - j.jhi);
+                    j.jhi = total;
+                }
+                continue;
+            }
             if (j.mode != 0) {
                 let cd = (b.w - a.w) - j.motorTarget;
                 let imp = -j.massM * cd;
