@@ -40,6 +40,8 @@ let pose = world.getTransform(car);
 let range = R.senseDistance2D(world, car, 0.15, 0.0, 0.0, 5.0);
 ```
 
+A range ray that starts inside a shape (a sensor touching a wall) reports distance 0.
+
 Body +x is forward; left wheel is +y. Wheels model sideways grip and drive force at the contact
 point, which is what makes a top-down car turn and skid believably. Encoders: `wheelAngle`, `wheelSpeed`.
 

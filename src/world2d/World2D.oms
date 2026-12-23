@@ -917,6 +917,7 @@ struct World2D {
 
     // ------------------------------------------------------------ queries
     // Ray from (ox, oy) along (dx, dy) (need not be unit length). `ignore` skips one body (the shooter).
+    // A ray that starts inside a shape hits it at distance 0 (a sensor pressed against a wall reads 0, not "clear").
     raycast(ox: Math.Real, oy: Math.Real, dx: Math.Real, dy: Math.Real, maxDist: Math.Real, ignore: H.Handle) => RayHit2D {
         let res = RayHit2D{ hit: false, dist: maxDist, body: H.handleNull() };
         let len = Math.sqrtR(dx * dx + dy * dy);
@@ -936,7 +937,13 @@ struct World2D {
                 let ocy = oy - b.py;
                 let bb = ocx * ux + ocy * uy;
                 let cc = ocx * ocx + ocy * ocy - b.radius * b.radius;
-                if (cc > Z && bb <= Z) {
+                if (cc <= Z) {
+                    // the ray starts inside the circle: a hit at distance 0, normal pointing back at the shooter
+                    found = true;
+                    t = Z;
+                    nx = -ux;
+                    ny = -uy;
+                } else if (bb <= Z) {
                     let disc = bb * bb - cc;
                     if (disc >= Z) {
                         t = -bb - Math.sqrtR(disc);
@@ -984,6 +991,12 @@ struct World2D {
                     t = tmin;
                     nx = b.c * nlx - b.s * nly;
                     ny = b.s * nlx + b.c * nly;
+                } else if (ok) {
+                    // no entry face was crossed: the ray starts inside the box, a hit at distance 0
+                    found = true;
+                    t = Z;
+                    nx = -ux;
+                    ny = -uy;
                 }
             }
             if (found && t >= Z && t < res.dist) {
