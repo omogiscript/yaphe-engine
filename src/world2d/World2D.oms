@@ -415,6 +415,64 @@ struct World2D {
         let i = this.slot(h);
         if (i >= 0) { this.bodies[i].fx = this.bodies[i].fx + fx; this.bodies[i].fy = this.bodies[i].fy + fy; }
     }
+    // ---- air (SI units, still air of density 1.225 kg/m^3) ----
+    // a force acting at world point (px, py): it also turns the body about its centre
+    applyForceAt(h: H.Handle, fx: Math.Real, fy: Math.Real, px: Math.Real, py: Math.Real) => void {
+        let i = this.slot(h);
+        if (i >= 0) {
+            this.bodies[i].fx = this.bodies[i].fx + fx;
+            this.bodies[i].fy = this.bodies[i].fy + fy;
+            this.bodies[i].torque = this.bodies[i].torque + (px - this.bodies[i].px) * fy - (py - this.bodies[i].py) * fx;
+        }
+    }
+
+    // A flying surface seen edge on, its aerodynamic centre at (lx, ly) on the body and its chord turned `incidence`
+    // radians nose up. Lift and drag follow the angle of attack of the air at that point, so spin is damped too.
+    // Below the stall: thin wing theory with induced drag. Past it: a flat plate. area in m^2, aspect = span / chord
+    applyAirfoil(h: H.Handle, lx: float, ly: float, incidence: float, area: float, aspect: float) => void {
+        let i = this.slot(h);
+        if (i < 0) return;
+        let c: float = this.bodies[i].c as float; let s: float = this.bodies[i].s as float;
+        let rx: float = c * lx - s * ly; let ry: float = s * lx + c * ly;
+        let w: float = this.bodies[i].w as float;
+        let vx: float = (this.bodies[i].vx as float) - w * ry;
+        let vy: float = (this.bodies[i].vy as float) + w * rx;
+        let v2: float = vx * vx + vy * vy;
+        if (v2 < 0.0001) return;
+        let v: float = Math.sqrtR(v2 as Math.Real) as float;
+        let a: float = (this.bodies[i].angle as float) + incidence;
+        let ca: float = Math.cosR(a as Math.Real) as float; let sa: float = Math.sinR(a as Math.Real) as float;
+        let along: float = vx * ca + vy * sa;
+        let across: float = vy * ca - vx * sa;
+        let alpha: float = Math.atan2R((0.0 - across) as Math.Real, along as Math.Real) as float;
+        let mag: float = alpha; if (mag < 0.0) { mag = 0.0 - mag; }
+        let stalled: float = (mag - 0.26) / 0.17;             // stall begins at 15 degrees, complete by 25
+        if (stalled < 0.0) { stalled = 0.0; }
+        if (stalled > 1.0) { stalled = 1.0; }
+        let sn: float = Math.sinR(alpha as Math.Real) as float; let cs: float = Math.cosR(alpha as Math.Real) as float;
+        let clThin: float = 6.2832 * aspect / (aspect + 2.0) * alpha;
+        let cl: float = clThin * (1.0 - stalled) + 2.0 * sn * cs * stalled;
+        let cd: float = (0.02 + clThin * clThin / (2.51 * aspect)) * (1.0 - stalled) + (0.02 + 1.98 * sn * sn) * stalled;
+        let q: float = 0.5 * 1.225 * area * v;                // times v again through the velocity components
+        let fx: float = q * (0.0 - cl * vy - cd * vx);
+        let fy: float = q * (cl * vx - cd * vy);
+        this.applyForceAt(h, fx as Math.Real, fy as Math.Real, ((this.bodies[i].px as float) + rx) as Math.Real, ((this.bodies[i].py as float) + ry) as Math.Real);
+    }
+
+    // form drag of a blunt body: cdaX, cdaY = drag coefficient x frontal area along the body's own axes, m^2
+    applyDrag(h: H.Handle, cdaX: float, cdaY: float) => void {
+        let i = this.slot(h);
+        if (i < 0) return;
+        let c: float = this.bodies[i].c as float; let s: float = this.bodies[i].s as float;
+        let vx: float = this.bodies[i].vx as float; let vy: float = this.bodies[i].vy as float;
+        let u: float = vx * c + vy * s; let n: float = vy * c - vx * s;
+        let au: float = u; if (au < 0.0) { au = 0.0 - au; }
+        let an: float = n; if (an < 0.0) { an = 0.0 - an; }
+        let fu: float = 0.0 - 0.6125 * cdaX * au * u;
+        let fn: float = 0.0 - 0.6125 * cdaY * an * n;
+        this.applyForce(h, (c * fu - s * fn) as Math.Real, (s * fu + c * fn) as Math.Real);
+    }
+
     applyTorque(h: H.Handle, t: Math.Real) => void {
         let i = this.slot(h);
         if (i >= 0) { this.bodies[i].torque = this.bodies[i].torque + t; }
